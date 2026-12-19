@@ -1,0 +1,186 @@
+---
+title: "Durata delle partite di League of Legends"
+subtitle: "Playoff e regular season nei 10 campionati più rappresentati"
+author: "Gruppo DeepSeek — Samuel Calsana (1107998), Mattia Manenti (1106051), Marco Ruggeri (1108404), Andrea Bosio (1107439)"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  out.width = "90%"
+)
+
+source("analisi.R", local = knitr::knit_global())
+```
+
+# Descrizione del problema e dei dati
+
+Questo progetto studia se la durata delle partite differisce tra playoff e regular season nei campionati con il maggior numero di incontri registrati. La domanda è: **a parità di anno e campionato, le partite dei playoff durano diversamente da quelle della regular season?**
+
+Il database contiene una riga per partita e statistiche relative alle squadre e agli incontri professionistici di League of Legends dal 2021 al 2026. Per questa analisi usiamo `gamelength` (durata in secondi), `playoffs` (0 = regular season, 1 = playoff), `year` e `league`. La durata viene espressa in minuti per rendere i risultati leggibili.
+
+Per limitare il report ai campionati con più osservazioni e rendere più stabile il confronto, selezioniamo i 10 campionati più rappresentati. L'analisi include **`r format(nrow(analysis_data), big.mark = ".", decimal.mark = ",", scientific = FALSE)`** partite su **`r format(nrow(matches) + excluded_rows, big.mark = ".", decimal.mark = ",", scientific = FALSE)`** con i campi necessari disponibili. La restrizione limita le conclusioni a questi 10 campionati.
+
+## Controlli e preparazione dei dati
+
+Il codice importa solo le quattro colonne necessarie, anche se il file contiene molte altre statistiche. Le righe con valori mancanti nei campi usati vengono escluse; nel file fornito ne sono state escluse **`r excluded_rows`**. La variabile `playoffs` è trattata come categorica, così come `year` e `league`.
+
+```{r data-checks}
+knitr::kable(
+  missing_summary,
+  col.names = c("Variabile", "Valori mancanti"),
+  caption = "Controllo dei valori mancanti nel database completo"
+)
+
+knitr::kable(
+  league_counts,
+  col.names = c("Campionato", "Partite"),
+  caption = "I 10 campionati più rappresentati"
+)
+```
+
+# Analisi esplorativa
+
+La tabella e il grafico riportano la distribuzione osservata della durata nelle due fasi. Il confronto non è ancora corretto per le differenze tra anni e campionati: queste vengono considerate nel modello.
+
+```{r duration-summary}
+knitr::kable(
+  duration_by_playoffs,
+  digits = 2,
+  col.names = c(
+    "Fase", "Partite", "Media (min)", "Deviazione standard (min)",
+    "Mediana (min)", "1° quartile (min)", "3° quartile (min)"
+  ),
+  caption = "Statistiche descrittive della durata"
+)
+```
+
+```{r duration-plot, fig.width=8, fig.height=5}
+ggplot2::ggplot(
+  analysis_data,
+  ggplot2::aes(x = playoffs, y = gamelength_minutes, fill = playoffs)
+) +
+  ggplot2::geom_boxplot(outlier.alpha = 0.12, show.legend = FALSE) +
+  ggplot2::labs(
+    x = "Fase del torneo",
+    y = "Durata (minuti)",
+    title = "Durata delle partite per fase"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+```{r duration-by-year, fig.width=8, fig.height=5}
+ggplot2::ggplot(
+  duration_by_year_phase,
+  ggplot2::aes(x = year, y = mean_minutes, color = playoffs, group = playoffs)
+) +
+  ggplot2::geom_line() +
+  ggplot2::geom_point(size = 2) +
+  ggplot2::labs(
+    x = "Anno",
+    y = "Durata media (minuti)",
+    color = "Fase",
+    title = "Durata media nel tempo"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+```{r duration-by-league, fig.width=9, fig.height=6}
+ggplot2::ggplot(
+  analysis_data,
+  ggplot2::aes(x = league, y = gamelength_minutes, fill = playoffs)
+) +
+  ggplot2::geom_boxplot(outlier.alpha = 0.08) +
+  ggplot2::labs(
+    x = "Campionato",
+    y = "Durata (minuti)",
+    fill = "Fase",
+    title = "Durata per campionato e fase"
+  ) +
+  ggplot2::theme_minimal() +
+  ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1))
+```
+
+# Scelta e stima dei modelli
+
+La risposta è una durata positiva e quantitativa. Confrontiamo un modello lineare gaussiano con un modello Gamma a link logaritmico: quest'ultimo è un'alternativa per risposte positive la cui variabilità può aumentare con la media. Per ciascuna famiglia stimiamo un modello di base con anno e campionato e un modello che aggiunge la fase playoff.
+
+Il confronto usa AIC sugli stessi dati. Nel modello Gamma confrontiamo inoltre i modelli annidati con il test F. La diagnostica dei residui serve a valutare se le assunzioni del modello scelto sono ragionevoli; l'AIC da solo non basta a giustificare la scelta.
+
+```{r model-selection}
+knitr::kable(
+  aic_comparison,
+  digits = 2,
+  col.names = c("Modello", "Parametri", "AIC"),
+  caption = "Confronto tra famiglie e presenza dell'effetto playoff"
+)
+
+knitr::kable(
+  as.data.frame(gamma_model_comparison),
+  digits = 4,
+  caption = "Confronto tra modelli Gamma annidati"
+)
+```
+
+Il modello con AIC minimo nel campione è **`r aic_comparison$model[which.min(aic_comparison$AIC)]`**. La scelta è supportata anche dal confronto tra i due modelli Gamma annidati e va letta insieme alla diagnostica riportata sotto.
+
+Nel modello Gamma con link log, il coefficiente dei playoff rappresenta una differenza sulla scala logaritmica. Esponenziandolo si ottiene il rapporto tra le durate attese, a parità di anno e campionato.
+
+```{r gamma-effect}
+gamma_ratio <- exp(playoff_coefficient)
+
+effect_table <- data.frame(
+  misura = c(
+    "Coefficiente log (playoff)",
+    "Rapporto tra durate attese (playoff / regular season)",
+    "Variazione percentuale stimata",
+    "Limite inferiore IC 95% del rapporto",
+    "Limite superiore IC 95% del rapporto",
+    "p-value"
+  ),
+  valore = c(
+    playoff_coefficient,
+    gamma_ratio,
+    (gamma_ratio - 1) * 100,
+    playoff_ratio_ci[1],
+    playoff_ratio_ci[2],
+    playoff_p_value
+  )
+)
+
+knitr::kable(effect_table, digits = 4, caption = "Effetto stimato dei playoff")
+```
+
+Standardizzando le previsioni sulla distribuzione osservata di anni e campionati, il modello stima una differenza media di **`r round(marginal_difference_seconds, 1)` secondi** tra playoff e regular season. Questa quantità facilita la lettura pratica dell'effetto, ma non trasforma l'associazione osservata in un effetto causale.
+
+# Diagnostica
+
+Esaminiamo i residui di devianza rispetto ai valori stimati, il Q-Q plot per individuare scostamenti marcati e la distanza di Cook per le osservazioni influenti. Nel GLM Gamma non è richiesta la normalità dei residui: il Q-Q plot è usato come controllo descrittivo, non come verifica di un'assunzione di normalità. Con oltre ventimila osservazioni, la valutazione considera anche la forma dei grafici e la dimensione dell'effetto, non solo i test di significatività.
+
+```{r diagnostics, fig.width=10, fig.height=4}
+old_par <- graphics::par(mfrow = c(1, 3))
+plot(gamma_playoffs, which = c(1, 2, 4))
+graphics::par(old_par)
+```
+
+# Interpretazione, conclusioni e limiti
+
+Il modello aggiustato confronta playoff e regular season mantenendo costanti anno e campionato. Un rapporto stimato pari a **`r round(gamma_ratio, 4)`** corrisponde a una variazione percentuale di circa **`r round((gamma_ratio - 1) * 100, 2)`%** nella durata attesa dei playoff rispetto alla regular season; l'intervallo di confidenza al 95% per il rapporto è **`r paste0("[", round(playoff_ratio_ci[1], 4), "; ", round(playoff_ratio_ci[2], 4), "]")`**. Il p-value del coefficiente è **`r if (playoff_p_value < 0.001) "< 0,001" else formatC(playoff_p_value, format = "f", digits = 3, decimal.mark = ",")`**.
+
+La significatività statistica va letta insieme alla dimensione dell'effetto e alla diagnostica. Questo studio è osservazionale: eventuali differenze non dimostrano che lo svolgimento dei playoff causi una diversa durata. Possono inoltre restare differenze non misurate tra tornei, regole, squadre o periodi. Le conclusioni non sono estese ai campionati esclusi dai primi dieci.
+
+# Bibliografia
+
+- Oracle's Elixir, *LoL esports match data*, dati delle stagioni 2021–2026, [oracleselixir.com/tools/downloads](https://oracleselixir.com/tools/downloads).
+- Materiale del corso di Statistica: *Traccia — Progetto, case study modello di regressione*; *Come scrivere il report*.
+- Materiale didattico fornito: *League of Legends – Progetto Statistica BG 2026/27*.
