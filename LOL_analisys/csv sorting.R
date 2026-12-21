@@ -86,7 +86,6 @@ filter_league <- function(input_file,
 }
 
 # basic call
-filter_league("../LoL_2021_2026/LoL_matches_2021_2026.csv", "KeSPA Cup")
 
 filter_league("../LoL_2021_2026/LoL_matches_2021_2026.csv", "LCK")
 
@@ -101,6 +100,8 @@ filter_league("../LoL_2021_2026/LoL_matches_2021_2026.csv", "CBLOL")
 filter_league("../LoL_2021_2026/LoL_matches_2021_2026.csv", "MSI")
 
 filter_league("../LoL_2021_2026/LoL_matches_2021_2026.csv", "WLDs")
+
+
 
 
 
