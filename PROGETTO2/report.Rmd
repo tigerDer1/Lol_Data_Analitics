@@ -1,0 +1,258 @@
+---
+title: "Indicatori di partita e vittoria del Blue Team"
+subtitle: "League of Legends: statistiche ai minuti 10, 20 e 25 e obiettivi finali"
+author: "Gruppo DeepSeek — Samuel Calsana (1107998), Mattia Manenti (1106051), Marco Ruggeri (1108404), Andrea Bosio (1107439)"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  out.width = "90%"
+)
+
+source("analisi.R", local = knitr::knit_global())
+```
+
+# Domanda di ricerca
+
+**Quanto sono associate alla vittoria del Blue le differenze di esperienza, oro, uccisioni e assist rispetto al Red ai minuti 10, 20 e 25? E come si associano alla vittoria gli obiettivi conquistati a fine partita?**
+
+Analizziamo le statistiche ai tre timestamp con modelli distinti, usando la differenza Blue–Red. Analizziamo draghi, baroni e torri finali in modelli separati: sono dati successivi ai timestamp e descrivono associazioni con l'esito finale, non informazioni disponibili per prevedere una vittoria in anticipo.
+
+# Dati e preparazione
+
+Il database fornito, `filtered_league.csv`, contiene **`r format(nrow(matches), big.mark = ".", decimal.mark = ",", scientific = FALSE)`** partite dal 2021 al 2026, distribuite in **`r nlevels(matches$league)`** leghe. Ogni riga corrisponde a una partita; `result` vale 1 se vince il Blue e 0 se perde. Le variabili `golddiffat*` e `xpdiffat*` esprimono il vantaggio Blue–Red; per uccisioni e assist calcoliamo la differenza sottraendo i valori dell'avversario.
+
+Il Blue vince **`r round(100 * mean(matches$win_blue), 1)`%** delle partite nel database. I modelli tengono conto di anno e lega. L'oro e l'esperienza sono scalati per 1.000 unità, così l'odds ratio è più leggibile.
+
+```{r data-summary}
+knitr::kable(
+  overall_summary,
+  col.names = c("Indicatore", "Valore"),
+  caption = "Riepilogo del campione"
+)
+
+win_by_league <- dplyr::summarise(
+  dplyr::group_by(matches, league),
+  matches = dplyr::n(),
+  blue_wins = sum(win_blue),
+  blue_win_rate = mean(win_blue),
+  .groups = "drop"
+)
+win_by_league$blue_win_rate <- paste0(round(100 * win_by_league$blue_win_rate, 1), "%")
+knitr::kable(
+  win_by_league,
+  col.names = c("Lega", "Partite", "Vittorie Blue", "Vittorie Blue (%)"),
+  caption = "Partite e vittorie Blue per lega"
+)
+```
+
+## Valori mancanti ai timestamp
+
+Per ogni modello includiamo solo le partite con esito e tutti i predittori necessari osservati a quel timestamp. Non imputiamo a zero le statistiche mancanti. La copertura può differire tra leghe, come mostra la tabella seguente; i risultati temporali vanno quindi interpretati considerando anche la composizione effettiva dei campioni analizzati.
+
+```{r timestamp-coverage}
+coverage_table <- timestamp_coverage_by_league
+coverage_table$excluded_percent <- paste0(round(coverage_table$excluded_percent, 1), "%")
+knitr::kable(
+  coverage_table,
+  col.names = c("Lega", "Partite totali", "Analizzate", "Escluse", "Escluse (%)", "Minuto"),
+  caption = "Copertura dei dati ai tre timestamp"
+)
+
+knitr::kable(
+  timestamp_missing,
+  col.names = c("Minuto", "Partite totali", "Escluse per dati mancanti", "Nel modello"),
+  caption = "Numerosità effettiva dei modelli temporali"
+)
+```
+
+# Analisi esplorativa
+
+Per mostrare le percentuali di vittoria senza imporre soglie arbitrarie, dividiamo le partite in quartili separati per ciascuna differenza: oro, XP, uccisioni e assist. Q1 raccoglie i valori più bassi (maggiore svantaggio relativo Blue) e Q4 i più alti (maggiore vantaggio relativo Blue). Sono statistiche descrittive: i modelli successivi stimano l'associazione di ciascun indicatore controllando per gli altri.
+
+```{r metric-quartiles}
+metric_table <- win_rate_by_metric_quartile
+metric_table$mean_difference <- round(metric_table$mean_difference, 2)
+metric_table$blue_win_rate <- paste0(round(100 * metric_table$blue_win_rate, 1), "%")
+knitr::kable(
+  metric_table,
+  col.names = c("Quartile", "Minuto", "Indicatore", "Partite", "Differenza media", "Vittorie Blue (%)"),
+  caption = "Percentuale di vittoria per quartile di ciascun indicatore"
+)
+```
+
+```{r metric-quartile-plot, fig.width=9, fig.height=8}
+ggplot2::ggplot(
+  win_rate_by_metric_quartile,
+  ggplot2::aes(
+    x = mean_difference,
+    y = blue_win_rate,
+    color = factor(minute),
+    group = factor(minute)
+  )
+) +
+  ggplot2::geom_line() +
+  ggplot2::geom_point(size = 2) +
+  ggplot2::facet_wrap(~ metric, scales = "free_x", ncol = 2) +
+  ggplot2::scale_y_continuous(labels = function(x) paste0(round(100 * x), "%")) +
+  ggplot2::labs(
+    x = "Differenza media Blue–Red (unità indicate nel pannello)",
+    y = "Vittorie Blue",
+    color = "Minuto",
+    title = "Vittorie Blue nei quartili delle differenze di partita"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+# Modelli logistici ai minuti 10, 20 e 25
+
+La risposta è binaria, quindi stimiamo una regressione logistica separata per ciascun timestamp. Ogni modello comprende il differenziale di oro, XP, uccisioni e assist, oltre a effetti per lega e anno. Un odds ratio maggiore di 1 indica odds di vittoria Blue maggiori al crescere del differenziale della variabile, a parità degli altri predittori inclusi. Per oro e XP l'incremento è di 1.000 unità; per uccisioni e assist è di un'unità netta.
+
+```{r timestamp-model-results}
+model_table <- model_results
+variable_labels <- c(
+  gold_diff_1000 = "Differenza oro (per 1.000)",
+  xp_diff_1000 = "Differenza XP (per 1.000)",
+  kills_diff = "Differenza uccisioni (per 1)",
+  assists_diff = "Differenza assist (per 1)"
+)
+model_table$variable <- unname(variable_labels[model_table$variable])
+model_table$odds_ratio <- round(model_table$odds_ratio, 3)
+model_table$conf_int <- paste0(
+  "[", round(model_table$conf_low, 3), "; ",
+  round(model_table$conf_high, 3), "]"
+)
+model_table$adjusted_p_value <- ifelse(
+  model_table$adjusted_p_value < 0.001,
+  "< 0,001",
+  formatC(model_table$adjusted_p_value, format = "f", digits = 3, decimal.mark = ",")
+)
+knitr::kable(
+  model_table[c("minute", "variable", "odds_ratio", "conf_int", "adjusted_p_value")],
+  col.names = c("Minuto", "Variabile", "Odds ratio", "IC 95%", "p-value corretto (Holm)"),
+  caption = "Associazioni aggiustate con la vittoria Blue"
+)
+```
+
+I p-value sono corretti con il metodo di Holm per le 12 associazioni esaminate nei tre modelli. Le stime sono condizionate agli altri predittori; oro, XP, uccisioni e assist possono essere correlati, perciò l'effetto di una singola variabile non va interpretato come indipendente dagli altri indicatori di partita. In particolare, uccisioni e assist sono molto correlati nel campione; questo rende più difficile separare le rispettive associazioni quando sono incluse nello stesso modello.
+
+```{r predictor-correlations}
+correlation_table <- timestamp_correlations
+correlation_table$variable_1 <- unname(variable_labels[correlation_table$variable_1])
+correlation_table$variable_2 <- unname(variable_labels[correlation_table$variable_2])
+correlation_table$correlation <- round(correlation_table$correlation, 3)
+knitr::kable(
+  correlation_table,
+  col.names = c("Minuto", "Prima variabile", "Seconda variabile", "Correlazione"),
+  caption = "Coppia di predittori più correlata in ciascun modello"
+)
+```
+
+```{r model-fit}
+fit_table <- timestamp_model_fit
+fit_table$blue_win_rate <- paste0(round(100 * fit_table$blue_win_rate, 1), "%")
+fit_table$null_deviance_p_value <- ifelse(
+  fit_table$null_deviance_p_value < 0.001,
+  "< 0,001",
+  formatC(fit_table$null_deviance_p_value, format = "f", digits = 3, decimal.mark = ",")
+)
+knitr::kable(
+  fit_table,
+  col.names = c("Minuto", "Partite nel modello", "Vittorie Blue", "AIC", "Test globale vs nullo"),
+  caption = "Indicatori di adattamento dei modelli temporali"
+)
+```
+
+## Diagnostica
+
+Esaminiamo residui di devianza e distanza di Cook per il modello al minuto 20, come diagnostica rappresentativa. Nei modelli logistici non è richiesta la normalità dei residui; questi grafici sono usati per cercare andamenti anomali e osservazioni potenzialmente influenti. L'analisi non dimostra causalità e non costituisce una validazione predittiva su dati futuri.
+
+```{r diagnostics, fig.width=9, fig.height=4}
+model_20 <- timestamp_models[["20"]]
+old_par <- graphics::par(mfrow = c(1, 2))
+plot(
+  stats::fitted(model_20),
+  stats::residuals(model_20, type = "deviance"),
+  pch = 16,
+  cex = 0.35,
+  xlab = "Probabilità stimata",
+  ylab = "Residui di devianza",
+  main = "Residui vs probabilità stimate"
+)
+graphics::abline(h = 0, lty = 2)
+plot(
+  stats::cooks.distance(model_20),
+  type = "h",
+  xlab = "Osservazione",
+  ylab = "Distanza di Cook",
+  main = "Osservazioni influenti"
+)
+graphics::par(old_par)
+```
+
+# Obiettivi conquistati a fine partita
+
+Draghi, baroni e torri sono conteggiati a fine partita. Per ciascun obiettivo calcoliamo il differenziale Blue–Red e stimiamo **un modello logistico separato**, aggiustato per anno e lega. Questa scelta evita di attribuire a un obiettivo un effetto “a parità” di altri obiettivi finali, che sono fortemente legati tra loro. Questi risultati descrivono associazioni con l'esito finale e non sono una previsione anticipata.
+
+```{r objective-win-rates}
+objective_table <- objective_summary
+objective_labels <- c(
+  dragon_diff = "Draghi",
+  baron_diff = "Baroni",
+  tower_diff = "Torri"
+)
+objective_table$objective <- unname(objective_labels[objective_table$objective])
+objective_table$blue_win_rate <- paste0(round(100 * objective_table$blue_win_rate, 1), "%")
+knitr::kable(
+  objective_table,
+  col.names = c("Obiettivo", "Differenziale", "Partite", "Vittorie Blue (%)"),
+  caption = "Percentuale di vittoria per vantaggio finale negli obiettivi"
+)
+```
+
+```{r objective-model-results}
+objective_model_table <- objective_results
+objective_model_table$variable <- unname(objective_labels[objective_model_table$variable])
+objective_model_table$odds_ratio <- round(objective_model_table$odds_ratio, 3)
+objective_model_table$conf_int <- paste0(
+  "[", round(objective_model_table$conf_low, 3), "; ",
+  round(objective_model_table$conf_high, 3), "]"
+)
+objective_model_table$adjusted_p_value <- ifelse(
+  objective_model_table$adjusted_p_value < 0.001,
+  "< 0,001",
+  formatC(objective_model_table$adjusted_p_value, format = "f", digits = 3, decimal.mark = ",")
+)
+knitr::kable(
+  objective_model_table[c("variable", "odds_ratio", "conf_int", "adjusted_p_value")],
+  col.names = c("Obiettivo (per un'unità di differenziale)", "Odds ratio", "IC 95%", "p-value corretto (Holm)"),
+  caption = "Associazioni separate tra differenziale di obiettivo e vittoria Blue"
+)
+```
+
+Anche per i tre test sugli obiettivi i p-value sono corretti con Holm. Ogni modello include un solo differenziale di obiettivo, oltre a lega e anno: gli odds ratio descrivono quindi associazioni separate, non l'effetto di un obiettivo mantenendo fissi gli altri.
+
+Herald ed Elder non sono inclusi nel modello principale degli obiettivi: nel file hanno valori mancanti per una parte delle partite e non è corretto considerarli automaticamente pari a zero. Anche le associazioni con draghi, baroni e torri vanno lette con cautela: il risultato e gli obiettivi finali si sviluppano durante la stessa partita.
+
+# Conclusioni e limiti
+
+Nel campione analizzato, un maggiore vantaggio Blue in oro e XP ai minuti 10, 20 e 25 è associato a odds di vittoria più alte, anche considerando gli altri indicatori, l'anno e la lega; queste associazioni restano evidenti dopo la correzione di Holm. Le uccisioni e gli assist non mostrano un'associazione statisticamente chiara ai tre timestamp dopo la correzione, e la loro forte correlazione richiede cautela nell'interpretazione.
+
+Gli obiettivi finali sono fortemente associati all'esito della partita, ma sono misurati durante o al termine dell'incontro: non possono essere interpretati come cause isolate né usati per sostenere una previsione disponibile ai minuti 10, 20 o 25. Lo studio è osservazionale. La copertura dei dati temporali varia tra leghe, come documentato nella tabella: i risultati non sono necessariamente generalizzabili in modo uniforme a tutte le leghe del file. Le analisi per timestamp usano campioni completi distinti, quindi i confronti tra minuti non sono perfettamente appaiati.
+
+# Bibliografia
+
+- Oracle's Elixir, *LoL esports match data*, dati delle stagioni 2021–2026, [oracleselixir.com/tools/downloads](https://oracleselixir.com/tools/downloads).
+- Materiale del corso di Statistica: *Traccia — Progetto, case study modello di regressione*; *Come scrivere il report*.
+- Materiale didattico fornito: *League of Legends – Progetto Statistica BG 2026/27*.
